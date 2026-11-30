@@ -5,3 +5,4 @@ v4-periphery/=lib/v4-periphery/
 @uniswap/v4-periphery/=lib/v4-periphery/
 @openzeppelin/contracts/=lib/v4-core/lib/openzeppelin-contracts/contracts/
 solmate/=lib/v4-core/lib/solmate/
+permit2/=lib/v4-periphery/lib/permit2/

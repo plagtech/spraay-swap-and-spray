@@ -2,7 +2,7 @@
 
 Date: 2026-11-08. Chain: Base (8453).
 
-**Status: both contracts deployed, verified on Sourcify and Basescan, and the router proof succeeded.** The hook has not been exercised on a live pool.
+**Status: both contracts deployed, verified on Sourcify and Basescan, and the router proof succeeded.** On 2026-11-29 the hook got its first live pool and its first mainnet swaps: see [Live hook pool and hook proofs](#live-hook-pool-and-hook-proofs-2026-11-29).
 
 ## Addresses
 
@@ -74,7 +74,7 @@ The first Basescan submissions stayed "Pending in queue" for more than 10 minute
 ## Deviations and findings
 
 1. **Proof swap gas limit.** A rehearsal on a local Base fork reverted with Spray's "Insufficient gas" at forge's default limit (357,871), although the swap used about 259,000. Spray needs 150,000 gas remaining before each transfer, as `GAS.md` documents. The mainnet proof used `--gas-estimate-multiplier 300` (limit 825,756). No mainnet transaction failed.
-2. **Hook not exercised on mainnet.** It is deployed but no pool attaches it, so only its deployment, wiring and address flags are proven here.
+2. **Hook not exercised on mainnet in this phase.** No pool attached it on 2026-11-08, so only its deployment, wiring and address flags were proven then. Superseded on 2026-11-29: see the section below.
 3. **Sourcify hook creation match is null.** The runtime bytecode matches. The hook was created through the CREATE2 deployer.
 4. **Added `script/RouterProof.s.sol`** for the proof. It was not in Phase 1. It sets the minimum output 3% below the Chainlink feed.
 5. **Key handling.** The deploy scripts read `DEPLOYER_PRIVATE_KEY`, which was set per process from `SWAPSPRAY_DUST_KEY`.
@@ -84,4 +84,89 @@ Nothing else deviated from Phase 0: the PoolManager, SprayContract address, `fee
 
 ## Follow-ups
 
-- **Seed a hook pool and run a live hook proof.** Deliberately not done in this phase. Until then, the hook's end-to-end behaviour is proven only on a Base fork.
+- **Seed a hook pool and run a live hook proof.** Deliberately not done in this phase. Done on 2026-11-29: see below.
+
+## Live hook pool and hook proofs (2026-11-29)
+
+The first Uniswap v4 pool on SwapAndSprayHook, and the hook's first mainnet swaps: one swap whose output was paid to three recipients in one transaction, and one swap with empty `hookData` that passed through unchanged. Every figure below was read back from mainnet receipts and state.
+
+Signer for this section: `0x867c6c5487Ea8504010B776a7a1475751F1b40a1` (not the 2026-11-08 deployer). Scripts: `script/CreateHookPool.s.sol` and `script/HookProof.s.sol`. Fork tests: `test/fork/HookPool.fork.t.sol`.
+
+### Pool
+
+| Item | Value |
+|---|---|
+| PoolId | `0xbd23c42a5c49022056edef2dab8f9ce008aeefec1d6ede0c9dbaf82974d4d095` |
+| currency0 | `0x0000000000000000000000000000000000000000` (native ETH) |
+| currency1 | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` (USDC) |
+| fee | 3000 (0.30%, static) |
+| tickSpacing | 60 |
+| hooks | `0xD5a632a1F24231847f3C0Be6ADEcf209c1830044` |
+| Starting sqrtPriceX96 | `3242892520398831218723415` (tick −202,083), copied from the hookless ETH/USDC 3000/60 pool in the same run; Chainlink ETH/USD read $1,675.2791, 0.004% apart |
+| Liquidity | 122,156,627,171, full range (ticks −887,220 to 887,220) |
+| Position | PositionManager `0x7C5f5A4bBd8fD63184577525326123B519429bDc` tokenId **3262413**, owned by the signer |
+| Deposited | 0.002984448312369013 ETH and 5.000000 USDC (about $10 in total), a small test position |
+
+Approvals were exact (5,099,998 raw USDC, the amount plus 2%) and both leftovers (99,998 raw each) were set to 0 afterwards. Both read 0 on-chain: USDC allowance to Permit2, and Permit2 allowance to PositionManager.
+
+### Pool creation transactions
+
+| Step | Tx | Block | Gas limit | Gas used | Fee (L2 + L1), wei |
+|---|---|---|---|---|---|
+| USDC approve to Permit2 | [`0xfe237c08…bf50082c`](https://basescan.org/tx/0xfe237c0858ae6697a532d159b01cc5d29eda89de8e14435bceb88933bf50082c) | 64,106,353 | 80,988 | 55,377 | 5,815,040,599,129 |
+| Permit2 approve to PositionManager | [`0xa69446a9…a6632218`](https://basescan.org/tx/0xa69446a9224f90830d81d4a8fa1001064a39122d68894d71bc54fd74a6632218) | 64,106,364 | 44,591 | 30,490 | 3,201,907,796,901 |
+| `initializePool` + mint (multicall) | [`0x2b1749df…846e67d0`](https://basescan.org/tx/0x2b1749dfba421cdba29b5a79e80e2162c7a93895ee8ba937d4c51fc3846e67d0) | 64,106,376 | 575,313 | 416,517 | 43,735,587,138,158 |
+| Zero USDC allowance to Permit2 | [`0xad295426…a2c0cbc7`](https://basescan.org/tx/0xad295426fd37200dfef3d1fe1c806877f03854866f2885feb840a432a2c0cbc7) | 64,106,723 | 48,907 | 33,441 | 180,170,597,464 |
+| Zero Permit2 allowance to PositionManager | [`0x8c138a56…bb650efe`](https://basescan.org/tx/0x8c138a5692febc6b20956717f3399aa256b678a63605778730e2f6bfbb650efe) | 64,106,734 | 41,983 | 30,396 | 163,809,218,039 |
+
+These five use forge's default gas limit. None of them reaches SprayContract.
+
+### Hook proofs
+
+Both sent through Uniswap's Universal Router `0x6fF5693b99212Da76ad316178A184AB56D299b43` from the signer, with commands `0x10` (V4_SWAP), exact-input ETH to USDC, 29,938,570,616,929 wei (about $0.05) each.
+
+| Proof | Tx | Block | eth_estimateGas | Gas limit | Gas used | Fee (L2 + L1), wei |
+|---|---|---|---|---|---|---|
+| Payout swap | [`0xe2e2928f…a6e93fd5`](https://basescan.org/tx/0xe2e2928f93339ef125d8e3822782f9da067f223a268dd66161e42916a6e93fd5) | 64,111,905 | 450,969 | 543,462 | 279,607 | 1,679,232,082,350 |
+| Pass-through swap | [`0xd706ec25…0db8a531`](https://basescan.org/tx/0xd706ec25a084bcab30f0b727acce97c2b93dcd01337f37bab6dd847f0db8a531) | 64,111,968 | 115,327 | 140,692 | 113,261 | 680,633,201,922 |
+
+Gas limit = `eth_estimateGas` × 1.2, plus 2,300 that forge adds as the stipend on a call that sends ETH. The payout swap used 279,607 gas but needed a limit near 451,000, because SprayContract requires 150,000 gas to remain before each transfer (`SprayContract.sol:271` and `:281`).
+
+**Payout swap.** Actions `0x06` (SWAP_EXACT_IN_SINGLE, `amountOutMinimum` 0, `hookData = abi.encode(PayoutSpec)`) and `0x0c` (SETTLE_ALL ETH). PayoutSpec: SHARES, payer = signer, `minOutput` 47,499 (Chainlink value less 5%), `maxFeeBps` 30, shares 5000 / 3000 / 2000. Raw USDC units:
+
+| Party | Address | Received |
+|---|---|---|
+| Recipient 0 | `0x6e754113980FC188d1e56Ab4d7862ef36A7016da` | 24,681 |
+| Recipient 1 | `0x69E5E79f0Ab0b58A627f5A7f9cB340412D708258` | 14,808 |
+| Recipient 2 | `0x54cFbCA3b8f24D509309988898248FA749D9F885` | 9,874 |
+| Spray fee recipient | `0x033d3ce3BFd69B1d180869308822075219e771b5` | 148 (139,438 → 139,586) |
+| Payer remainder | signer | 0 |
+| **Pool output** | | **49,511** |
+
+- Recipients are `keccak256(abi.encodePacked("swapandspray.hookpool.proof.recipient.", index))` truncated to 20 bytes. Nobody holds their keys. All three held 0 USDC the block before.
+- Delivered 49,363. Fee is `floor(49,363 * 30 / 10,000) = 148`. Delivered + fee = 49,511, the entire output.
+- `SwapSettled` from the hook: payer = signer, poolId = the PoolId above, currencyOut = USDC, output 49,511, total 49,363, fee 148, recipientCount 3, failedCount 0, refund 0.
+- Hook and Universal Router held 0 USDC and 0 ETH before and after.
+
+**Pass-through swap.** Same size, empty `hookData`. Actions `0x06` (`amountOutMinimum` 44,999, Chainlink value less 10%), `0x0c` and `0x0f` (TAKE_ALL USDC to the signer). The signer received **48,541** raw USDC (1,191,162 → 1,239,703). The receipt holds two logs, the PoolManager `Swap` and the USDC `Transfer` to the signer. No `SwapSettled` was emitted, so the hook left the swap unchanged.
+
+### Spend
+
+From the signer's balances: 5,439,663,785,800,935 wei and 6,191,162 raw USDC before the first transaction, 2,339,881,951,564,101 wei and 1,239,703 raw USDC after the last. The difference is exactly the liquidity, gas and swapped ETH below. USD uses the Chainlink readings at each preflight: $1,675.2791 (pool creation) and $1,670.0864 (proofs).
+
+| Item | Wei | USD |
+|---|---|---|
+| Pool creation gas (5 transactions, including L1 fee) | 53,096,515,349,691 | $0.0890 |
+| Proof gas (2 transactions, including L1 fee) | 2,359,865,284,272 | $0.0039 |
+| ETH swapped in the payout swap (paid out to keyless addresses and Spray's fee) | 29,938,570,616,929 | $0.0500 |
+| Pass-through swap: ETH in less USDC back (48,541 raw) | 29,938,570,616,929 in | $0.0015 |
+| **Total spend** | | **$0.1444** |
+
+The cap outside the liquidity was $1.00. The liquidity itself (0.002984448312369013 ETH and 5.000000 USDC) remains in position 3262413, owned by the signer.
+
+### Notes
+
+1. **Gas price.** The three pool-creation transactions paid 0.105 gwei, about ten times forge's estimate of 0.011 gwei. The two proofs were sent with the max fee capped at 0.06 gwei and paid 0.006 gwei.
+2. **Pool price after the proofs.** On a $10 position each $0.05 swap moves the price about 2%. The payout swap took the pool from $1,675.35 to $1,642.34, and after the pass-through it read $1,610.29, 3.88% below the hookless pool. That is why the pass-through used a 90% minimum and allowed 5% between pool and feed, against 95% and 2.5% for the payout swap. By block 64,113,291 the pool read $1,667.74, so other swaps had already traded on it.
+3. **Rehearsal.** Both scripts ran first on a local Anvil fork with the signer unlocked, so no key was used there. Those artifacts were kept out of `broadcast/`.
+4. **Build.** `remappings.txt` gained `permit2/=lib/v4-periphery/lib/permit2/`, and the nested submodule `lib/v4-periphery/lib/permit2` (pinned `cc56ad0f`) must be checked out.

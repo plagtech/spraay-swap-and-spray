@@ -27,7 +27,7 @@ Base mainnet (chain ID 8453). SwapAndSprayHook is [listed in the official Uniswa
 | SprayContract v2 | `0x4B1d57EBFaBDF3F21F30f210a1d95f649E9edD4c` | Existing Spraay contract |
 | Uniswap v4 PoolManager | `0x498581fF718922c3f8e6A244956aF099B2652b2b` | Existing Uniswap contract |
 
-**The hook is deployed but has not yet been exercised on a live pool.** No pool attaches it so far. Its address flags and constructor wiring are confirmed on-chain, and it is tested on a Base fork.
+The hook is live on an ETH/USDC pool on Base, with a mainnet payout swap and a pass-through swap. See [Live pool on Base](#live-pool-on-base).
 
 ### Router proof
 
@@ -42,6 +42,85 @@ Base mainnet (chain ID 8453). SwapAndSprayHook is [listed in the official Uniswa
 | **Pool output** | | **199,839** |
 
 Full details are in [DEPLOY-REPORT.md](DEPLOY-REPORT.md).
+
+## Live pool on Base
+
+A native ETH / USDC pool attaches SwapAndSprayHook. Its liquidity is **a small test position** (about $5 of ETH and $5 of USDC, full range, PositionManager tokenId 3262413), so expect large price impact. Treat it as a demonstration pool, not a trading venue.
+
+| Pool key | Value |
+|---|---|
+| PoolId | `0xbd23c42a5c49022056edef2dab8f9ce008aeefec1d6ede0c9dbaf82974d4d095` |
+| currency0 | `0x0000000000000000000000000000000000000000` (native ETH) |
+| currency1 | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` (USDC) |
+| fee | 3000 |
+| tickSpacing | 60 |
+| hooks | `0xD5a632a1F24231847f3C0Be6ADEcf209c1830044` |
+
+| Transaction | Basescan |
+|---|---|
+| Pool creation (`initializePool` + mint) | [`0x2b1749df…846e67d0`](https://basescan.org/tx/0x2b1749dfba421cdba29b5a79e80e2162c7a93895ee8ba937d4c51fc3846e67d0) |
+| Payout swap: $0.05 of ETH in, 49,511 raw USDC out, paid 50/30/20 to three addresses in one transaction, `SwapSettled` with `failedCount` 0 | [`0xe2e2928f…a6e93fd5`](https://basescan.org/tx/0xe2e2928f93339ef125d8e3822782f9da067f223a268dd66161e42916a6e93fd5) |
+| Pass-through swap: same size, empty `hookData`, 48,541 raw USDC to the swapper, no `SwapSettled` | [`0xd706ec25…0db8a531`](https://basescan.org/tx/0xd706ec25a084bcab30f0b727acce97c2b93dcd01337f37bab6dd847f0db8a531) |
+
+### Building `hookData`
+
+```solidity
+address[] memory recipients = new address[](3);
+uint256[] memory shares = new uint256[](3);
+(recipients[0], recipients[1], recipients[2]) = (alice, bob, carol);
+(shares[0], shares[1], shares[2]) = (5000, 3000, 2000); // bps, must sum to 10000
+
+bytes memory hookData = abi.encode(
+    PayoutSpec({
+        mode: 0,               // SHARES
+        payer: msg.sender,     // gets any remainder or undelivered amount; must be able to receive it
+        minOutput: minOut,     // your real slippage limit, gross output before Spray's fee
+        maxFeeBps: 30,         // Spray's current fee
+        recipients: recipients,
+        values: shares
+    })
+);
+```
+
+Empty `hookData` makes an ordinary swap: the hook returns at once and the swapper receives the output.
+
+### Calling it through the Universal Router
+
+The proofs used Uniswap's Universal Router on Base, `0x6fF5693b99212Da76ad316178A184AB56D299b43`, called from a plain wallet:
+
+```solidity
+bytes memory actions = abi.encodePacked(
+    uint8(0x06), // SWAP_EXACT_IN_SINGLE
+    uint8(0x0c)  // SETTLE_ALL
+);
+bytes[] memory params = new bytes[](2);
+params[0] = abi.encode(IV4Router.ExactInputSingleParams({
+    poolKey: key,            // the pool key above
+    zeroForOne: true,        // ETH -> USDC
+    amountIn: amountIn,
+    amountOutMinimum: 0,     // must be 0: the hook takes the output, so the router sees 0
+    hookData: hookData
+}));
+params[1] = abi.encode(Currency.wrap(address(0)), uint256(amountIn)); // pay the ETH in
+
+bytes[] memory inputs = new bytes[](1);
+inputs[0] = abi.encode(actions, params);
+
+universalRouter.execute{value: amountIn}( // msg.value must equal amountIn
+    abi.encodePacked(uint8(0x10)),         // commands: V4_SWAP
+    inputs,
+    deadline
+);
+```
+
+No TAKE action is needed, because the swapper's output delta is 0. A nonzero `amountOutMinimum` reverts with `V4TooLittleReceived`. Send `msg.value` equal to `amountIn`: `SETTLE_ALL` pays the exact debt, and any extra ETH would stay in the router. `script/HookProof.s.sol` builds both proof calls.
+
+Limits (see [Hook limits](#hook-limits)):
+
+- **Exact-input only.** An exact-output swap with `hookData` reverts with `ExactOutputNotSupported`.
+- **Single-hop or final-hop only.** The hook takes the whole output, so a later hop would have nothing to swap. This is not enforced.
+
+**Gas limit: use `eth_estimateGas` plus 20%.** SprayContract requires 150,000 gas to remain before each transfer, so a limit based on the gas a swap uses reverts with "Insufficient gas". The payout swap used 279,607 gas, while `eth_estimateGas` returned 450,969; it was sent with a limit of 543,462 (the estimate × 1.2, plus forge's 2,300 stipend for a call that sends ETH).
 
 ## Two entry points
 
@@ -120,9 +199,11 @@ forge test
 forge test --fork-url https://mainnet.base.org --isolate
 ```
 
-`forge test` skips the fork tests when not forking Base. No API key is needed.
+`forge test` skips the fork tests when not forking Base. No API key is needed. `test/fork/HookPool.fork.t.sol` forks a pinned block from `BASE_RPC_URL` and skips itself when that variable is unset. The RPC must serve historical state.
 
 Dependencies are pinned as submodules: v4-core `d153b048`, v4-periphery `7ebd04b1`.
+
+Building requires `git submodule update --init --recursive`: the scripts import Permit2 from the nested submodule `lib/v4-periphery/lib/permit2`.
 
 ## Licence
 
